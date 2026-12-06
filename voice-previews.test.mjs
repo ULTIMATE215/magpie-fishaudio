@@ -3,7 +3,8 @@ import { mkdtemp, readFile, readdir, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
-import { prepareVoicePreviews } from "./voice-previews.mjs"
+import { randomUUID } from "node:crypto"
+import { prepareVoicePreview, prepareVoicePreviews } from "./voice-previews.mjs"
 
 test("public previews share only approved catalogs and sample files with the panel", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "magpie-fish-preview-"))
@@ -41,4 +42,83 @@ test("public previews share only approved catalogs and sample files with the pan
 
   await prepareVoicePreviews({ fetchImpl, directory })
   assert.equal(calls.length, 3)
+})
+
+async function customPreview(t, respond, changes = {}) {
+  const directory = await mkdtemp(join(tmpdir(), "magpie-fish-custom-"))
+  t.after(() => rm(directory, { force: true, recursive: true }))
+  const request = { id: randomUUID().replaceAll("-", ""), voice: "c".repeat(32), createdAt: Date.now(), language: "zh", ...changes }
+  const calls = []
+  const options = {
+    request, directory, key: "test-fish-key",
+    fetchImpl: async (url, init) => {
+      calls.push({ url, ...init })
+      assert.equal(init.redirect, "error")
+      return respond(url, init, request)
+    },
+  }
+  const resultPath = join(directory, `custom-${request.id}`, "result.json")
+  return { options, calls, result: async () => JSON.parse(await readFile(resultPath, "utf8")) }
+}
+
+test("an entered voice ID loads its own sample with credentials kept off the CDN and panel", async (t) => {
+  const sample = "https://platform.r2.fish.audio/tasks/custom.mp3"
+  const fixture = await customPreview(t, (url, init, request) => {
+    if (url === sample) {
+      assert.equal(init.headers, undefined)
+      return new Response("ID3-custom", { headers: { "content-type": "audio/mpeg" } })
+    }
+    assert.equal(url, `https://api.fish.audio/model/${request.voice}`)
+    assert.equal(init.headers.authorization, "Bearer test-fish-key")
+    return Response.json({ _id: request.voice, type: "tts", state: "trained", visibility: "private", samples: [{ audio: sample }] })
+  })
+  await Promise.all([prepareVoicePreview(fixture.options), prepareVoicePreview(fixture.options)])
+  const { directory, request } = fixture.options
+  assert.deepEqual(await fixture.result(), { voice: request.voice, source: "sample" })
+  assert.equal(await readFile(join(directory, `custom-${request.id}`, "audio.mp3"), "utf8"), "ID3-custom")
+  assert.equal(fixture.calls.length, 2)
+  await prepareVoicePreview(fixture.options)
+  assert.equal(fixture.calls.length, 2)
+})
+
+test("custom previews synthesize a short clip when a voice has no usable sample", async (t) => {
+  for (const samples of [[], [{ audio: "https://example.com/foreign.mp3" }], [{ audio: "https://platform.r2.fish.audio/tasks/missing.mp3" }]]) {
+    const fixture = await customPreview(t, (url, init, request) => {
+      if (url.includes("/model/")) return Response.json({ _id: request.voice, type: "tts", state: "trained", samples })
+      if (url.startsWith("https://platform.r2.fish.audio/")) return new Response(null, { status: 404 })
+      assert.equal(url, "https://api.fish.audio/v1/tts")
+      assert.equal(init.method, "POST")
+      assert.equal(init.headers.authorization, "Bearer test-fish-key")
+      assert.equal(init.headers.model, "s3-pro-free")
+      assert.deepEqual(JSON.parse(init.body), { text: "你好，这是我的音色试听。很高兴为你朗读。", reference_id: request.voice, format: "mp3" })
+      return new Response("ID3-generated", { headers: { "content-type": "audio/mpeg" } })
+    })
+    await prepareVoicePreview(fixture.options)
+    assert.deepEqual(await fixture.result(), { voice: fixture.options.request.voice, source: "generated" })
+    await prepareVoicePreview(fixture.options)
+    assert.equal(fixture.calls.filter((call) => call.method === "POST").length, 1)
+  }
+})
+
+test("custom preview failures report an actionable result and can be retried with a new request", async (t) => {
+  for (const [status, error] of [[401, "signIn"], [403, "denied"], [404, "notFound"], [429, "rateLimit"], [502, "previewUnavailable"]]) {
+    const fixture = await customPreview(t, () => Response.json({ message: "upstream detail" }, { status }))
+    await prepareVoicePreview(fixture.options)
+    assert.deepEqual(await fixture.result(), { voice: fixture.options.request.voice, error })
+    assert.equal(fixture.calls.length, 1)
+    const request = { ...fixture.options.request, id: randomUUID().replaceAll("-", "") }
+    await prepareVoicePreview({ ...fixture.options, request })
+    assert.equal(fixture.calls.length, 2)
+  }
+  const signedOut = await customPreview(t, () => assert.fail("A signed-out preview must not call Fish Audio"))
+  await prepareVoicePreview({ ...signedOut.options, key: "" })
+  assert.equal((await signedOut.result()).error, "signIn")
+})
+
+test("stale or invalid preview requests never call Fish Audio or write files", async (t) => {
+  for (const change of [{ voice: "../escape" }, { id: "../escape" }, { createdAt: Date.now() - 121_000 }, { createdAt: Date.now() + 121_000 }]) {
+    const fixture = await customPreview(t, () => assert.fail("Invalid request"), change)
+    await prepareVoicePreview(fixture.options)
+    assert.deepEqual(await readdir(fixture.options.directory), [])
+  }
 })

@@ -1,6 +1,6 @@
 {
   "name": "@ultimate215/opencode-fishaudio-auth",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Fish Audio text-to-speech through Magpie's OpenAI-compatible speech endpoint",
   "type": "module",
   "main": "./opencode.mjs",

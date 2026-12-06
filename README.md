@@ -17,7 +17,7 @@ magpie plugin login fishaudio
 
 ## 选择和试听音色
 
-已有插件可在 **插件 → 已安装** 更新 Fish Audio。打开 **提供商 → Fish Audio → 音色**，选择公开音色并点击 **试听**。插件从 Fish Audio 加载中英文公开样本，播放这些样本无需发起语音合成。也可填写自己的音色 Model ID。[Fish Audio 音色库](https://fish.audio/)
+已有插件可在 **插件 → 已安装** 更新 Fish Audio。打开 **提供商 → Fish Audio → 音色**，选择公开音色并点击 **试听**。插件从 Fish Audio 加载中英文公开样本，播放这些样本无需发起语音合成。选择 **输入音色 Model ID** 后，填写 32 位 ID 也可直接试听。插件会通过已登录的 Fish Audio 账户读取该音色的样本，无可用样本时使用 S3 Pro Free 合成一段简短语音，适用账户的 API 额度和频率限制。试听后可点击 **保存音色** 设为默认音色。[Fish Audio 音色库](https://fish.audio/)
 
 点击 **保存音色** 后，Magpie 朗读和使用默认音色的网关请求会采用所选音色。恢复厂商的音色时，选择 **Fish Audio 默认音色** 再保存。
 

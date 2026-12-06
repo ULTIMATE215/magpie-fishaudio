@@ -7,11 +7,15 @@
   const ID = /^[a-f0-9]{32}$/i
   const CUSTOM = "custom"
   const choices = new Map()
+  const previews = new Map()
   let committed = ""
   let saving = false
   let optionsReady = false
   let audioVoice = ""
   let nextAsset = 0
+  let previewing = false
+  let nextWriteAt = 0
+  let edited = false
 
   const words = {
     en: {
@@ -21,6 +25,12 @@
       hint: "Applies to Magpie read-aloud and API calls that use the default voice.", saved: "Default voice saved.",
       failed: "Could not save the voice. Try again.", readFailed: "Could not load the saved voice. Reopen this editor to retry.",
       invalid: "Enter the 32-character Fish Audio model ID.", audioFailed: "Could not play this sample.",
+      customHint: "Preview plays an existing sample, or generates a short clip with S3 Pro Free using your API quota.",
+      loadingPreview: "Loading voice preview…", generated: "Playing a short preview generated with S3 Pro Free.",
+      previewFailed: "Could not request a preview. Try again.", timeout: "The preview timed out. Check your Fish Audio sign-in and network, then retry.",
+      signIn: "Sign in with your Fish Audio API key to preview this voice.", denied: "Your Fish Audio key cannot access this voice.",
+      notFound: "This voice model ID was not found.", notReady: "This voice is not ready for text-to-speech.",
+      rateLimit: "Fish Audio's rate or quota limit was reached. Try again later.", previewUnavailable: "Fish Audio could not load this preview. Try again.",
     },
     zh: {
       voice: "默认音色", custom: "Fish Audio 音色 Model ID", placeholder: "32 位音色 ID",
@@ -29,6 +39,12 @@
       hint: "用于 Magpie 朗读和使用默认音色的 API 请求。", saved: "已保存默认音色。",
       failed: "音色保存失败，请重试。", readFailed: "无法读取已保存的音色，请重新打开提供商编辑页。",
       invalid: "请输入 32 位 Fish Audio 音色 ID。", audioFailed: "无法播放此音色的样本。",
+      customHint: "试听优先播放已有样本，无样本时使用 S3 Pro Free 合成简短语音，会使用 API 额度。",
+      loadingPreview: "正在加载音色试听…", generated: "正在播放 S3 Pro Free 合成的简短试听。",
+      previewFailed: "试听请求失败，请重试。", timeout: "试听加载超时，请检查 Fish Audio 登录和网络后重试。",
+      signIn: "请先使用 Fish Audio API Key 登录后试听。", denied: "当前 Fish Audio 密钥无法访问此音色。",
+      notFound: "未找到此音色 ID，请检查后重试。", notReady: "此音色尚未就绪，暂时无法试听。",
+      rateLimit: "Fish Audio 请求频率或额度已达上限，请稍后重试。", previewUnavailable: "Fish Audio 暂时无法加载此试听，请重试。",
     },
   }
   let t = words.en
@@ -46,10 +62,11 @@
     const id = selected()
     const valid = voice.value !== CUSTOM || ID.test(id)
     customField.hidden = voice.value !== CUSTOM
-    voice.disabled = saving || !optionsReady
-    custom.disabled = saving || !optionsReady
-    save.disabled = saving || !optionsReady || !valid || id === committed
-    preview.disabled = !choices.get(id)?.sample
+    voice.disabled = saving || previewing || !optionsReady
+    custom.disabled = saving || previewing || !optionsReady
+    save.disabled = saving || previewing || !optionsReady || !valid || id === committed
+    preview.disabled = saving || previewing || !optionsReady || !ID.test(id)
+    preview.textContent = previewing ? t.loadingPreview : t.preview
     if (audioVoice && audioVoice !== id) {
       audio.removeAttribute("src")
       audio.load()
@@ -71,7 +88,7 @@
       voice.append(group)
     }
     voice.append(new Option(t.manual, CUSTOM))
-    if ((id || enteringCustom) && !choices.has(id)) {
+    if ((enteringCustom && edited) || ((id || enteringCustom) && !choices.has(id))) {
       voice.value = CUSTOM
       custom.value = id
     } else {
@@ -122,7 +139,43 @@
     hint.textContent = `${t.unavailable} ${t.hint}`
   }
 
+  async function writeOptions(changes) {
+    await new Promise((resolve) => setTimeout(resolve, Math.max(0, nextWriteAt - Date.now())))
+    const options = await bridge.options.get()
+    try {
+      await bridge.options.set({ ...options, ...changes })
+    } finally {
+      nextWriteAt = Date.now() + 1100
+    }
+  }
+
+  async function loadPreview(id) {
+    if (choices.get(id)?.sample) return { path: `.voice-previews/${id}.mp3`, source: "sample" }
+    if (previews.has(id)) return previews.get(id)
+    const requestID = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("")
+    const request = { id: requestID, voice: id, language: t === words.zh ? "zh" : "en", createdAt: Date.now() }
+    await writeOptions({ voicePreview: request })
+    const path = `.voice-previews/custom-${request.id}`
+    const deadline = Date.now() + 60_000
+    while (Date.now() < deadline) {
+      let result
+      try {
+        const { data } = await readAsset(`${path}/result.json`)
+        result = JSON.parse(new TextDecoder().decode(data))
+      } catch {}
+      if (result?.voice === id) {
+        if (result.error) throw new Error(t[result.error] || t.previewFailed)
+        const preview = { path: `${path}/audio.mp3`, source: result.source }
+        previews.set(id, preview)
+        return preview
+      }
+      await new Promise((resolve) => setTimeout(resolve, 1000))
+    }
+    throw new Error(t.timeout)
+  }
+
   voice.addEventListener("change", () => {
+    edited = true
     showStatus("")
     update()
     if (voice.value === CUSTOM) custom.focus()
@@ -132,18 +185,25 @@
     showStatus(id && !ID.test(id) ? t.invalid : "", Boolean(id && !ID.test(id)))
     update()
   })
-  preview.addEventListener("click", () => {
+  preview.addEventListener("click", async () => {
+    if (preview.disabled) return
     const id = selected()
-    if (!choices.get(id)?.sample) return
-    showStatus("")
-    if (audioVoice !== id) {
+    previewing = true
+    showStatus(t.loadingPreview)
+    update()
+    try {
+      const sample = await loadPreview(id)
+      if (audioVoice !== id) audio.src = sample.path
       audioVoice = id
-      audio.src = `.voice-previews/${id}.mp3`
+      audio.hidden = false
+      showStatus(sample.source === "generated" ? t.generated : "")
+      await audio.play().catch(() => { throw new Error(t.audioFailed) })
+    } catch (error) {
+      showStatus(error.message || t.previewFailed, true)
+    } finally {
+      previewing = false
+      update()
     }
-    audio.hidden = false
-    void audio.play().catch(() => {
-      if (audioVoice === id && selected() === id) showStatus(t.audioFailed, true)
-    })
   })
   save.addEventListener("click", async () => {
     if (save.disabled) return
@@ -151,8 +211,7 @@
     saving = true
     update()
     try {
-      const options = await bridge.options.get()
-      await bridge.options.set({ ...options, defaultVoice: id })
+      await writeOptions({ defaultVoice: id })
       committed = id
       showStatus(t.saved)
     } catch {
@@ -171,6 +230,7 @@
     document.documentElement.lang = zh ? theme.lang : "en"
     elements["voice-label"].textContent = t.voice
     elements["custom-label"].textContent = t.custom
+    elements["custom-hint"].textContent = t.customHint
     custom.placeholder = t.placeholder
     preview.textContent = t.preview
     save.textContent = t.save

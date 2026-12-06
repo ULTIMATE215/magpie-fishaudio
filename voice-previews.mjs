@@ -5,9 +5,12 @@ import { fileURLToPath } from "node:url"
 
 const CACHE = fileURLToPath(new URL("./ui/.voice-previews/", import.meta.url))
 const API = "https://api.fish.audio/model"
-const SAMPLE_ORIGIN = "https://platform.r2.fish.audio"
+const SAMPLE_ORIGINS = new Set([
+  "https://platform.r2.fish.audio",
+  "https://c97f3361a1c971323738e24f451a0225.r2.cloudflarestorage.com",
+])
 const LANGUAGES = ["zh", "en"]
-const MAX_SAMPLE_BYTES = 512 * 1024
+const MAX_SAMPLE_BYTES = 8 * 1024 * 1024
 const CACHE_AGE = 24 * 60 * 60 * 1000
 const UNUSED_SAMPLE_AGE = 7 * CACHE_AGE
 const FETCH_TIMEOUT = 10_000
@@ -25,12 +28,13 @@ async function writeCache(file, data) {
   }
 }
 
-function sampleURL(voice) {
-  return (Array.isArray(voice.samples) ? voice.samples : []).find((sample) => {
+function sampleURLs(voice) {
+  const samples = (Array.isArray(voice.samples) ? voice.samples : []).filter((sample) => {
     if (typeof sample?.audio !== "string") return false
     const url = URL.parse(sample.audio)
-    return url?.origin === SAMPLE_ORIGIN && !url.username && !url.password && url.pathname.endsWith(".mp3")
-  })?.audio
+    return SAMPLE_ORIGINS.has(url?.origin) && !url.username && !url.password && /\.mp3$/i.test(url.pathname)
+  })
+  return [...new Set(samples.map((sample) => sample.audio))]
 }
 
 async function publicVoices(fetchImpl, language) {
@@ -50,25 +54,33 @@ async function publicVoices(fetchImpl, language) {
     const { _id: id, title } = voice
     if (!voice.licensed || voice.visibility !== "public" || voice.type !== "tts" || voice.state !== "trained" ||
         typeof id !== "string" || !/^[a-f0-9]{32}$/.test(id) || typeof title !== "string" || !title.trim()) return []
-    return [{ id, title: title.trim(), language, url: sampleURL(voice) }]
+    return [{ id, title: title.trim(), language, urls: sampleURLs(voice) }]
   })
 }
 
-async function cacheSample(fetchImpl, directory, voice) {
-  if (!voice.url) return false
+async function cacheSample(fetchImpl, directory, voice, signal) {
+  if (!voice.urls?.length) return false
   const file = join(directory, `${voice.id}.mp3`)
   // The preview stays usable if a later catalog refresh cannot reach the CDN.
   if ((await stat(file).catch(() => null))?.size > 0) return true
 
-  const response = await fetchImpl(voice.url, {
-    redirect: "error",
-    signal: AbortSignal.timeout(FETCH_TIMEOUT),
-  })
-  return cacheAudio(response, file)
+  for (const url of voice.urls) {
+    signal?.throwIfAborted()
+    try {
+      const timeout = AbortSignal.timeout(FETCH_TIMEOUT)
+      const response = await fetchImpl(url, {
+        redirect: "error",
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+      })
+      if (await cacheAudio(response, file)) return true
+    } catch {}
+  }
+  signal?.throwIfAborted()
+  return false
 }
 
 async function cacheAudio(response, file) {
-  const contentType = response.headers.get("content-type")?.split(";")[0]
+  const contentType = response.headers.get("content-type")?.split(";")[0].trim().toLowerCase()
   if (!response.ok || !response.body || !["audio/mpeg", "audio/mp3", "application/octet-stream"].includes(contentType) ||
       Number(response.headers.get("content-length")) > MAX_SAMPLE_BYTES) {
     await response.body?.cancel()
@@ -131,13 +143,14 @@ export async function prepareVoicePreviews({ fetchImpl = globalThis.fetch, direc
 
 function previewError(status) {
   if (status === 401) return "signIn"
+  if (status === 402) return "quota"
   if (status === 403) return "denied"
   if (status === 404) return "notFound"
   if (status === 429) return "rateLimit"
   return "previewUnavailable"
 }
 
-export async function prepareVoicePreview({ request, key, fetchImpl = globalThis.fetch, directory = CACHE } = {}) {
+export async function prepareVoicePreview({ request, key, fetchImpl = globalThis.fetch, directory = CACHE, signal } = {}) {
   if (!VOICE_ID.test(request?.voice) || !REQUEST_ID.test(request?.id) || !Number.isFinite(request?.createdAt) ||
       Math.abs(Date.now() - request.createdAt) > REQUEST_AGE) return
   await mkdir(directory, { recursive: true })
@@ -145,10 +158,23 @@ export async function prepareVoicePreview({ request, key, fetchImpl = globalThis
   try {
     await mkdir(target)
   } catch (error) {
-    if (error.code === "EEXIST") return
-    throw error
+    if (error.code !== "EEXIST") throw error
+    const owner = await readFile(join(target, "owner.json"), "utf8").then(JSON.parse).catch(() => null)
+    if (Number.isInteger(owner?.pid) && owner.pid > 0) {
+      try {
+        process.kill(owner.pid, 0)
+      } catch (error) {
+        if (error.code === "ESRCH" && !(await stat(join(target, "result.json")).catch(() => null))) {
+          await writeCache(join(target, "result.json"), JSON.stringify({ voice: request.voice, error: "interrupted" }))
+        }
+      }
+    }
+    return
   }
 
+  await writeCache(join(target, "owner.json"), JSON.stringify({ pid: process.pid }))
+  const timeout = AbortSignal.timeout(17_000)
+  const previewSignal = signal ? AbortSignal.any([signal, timeout]) : timeout
   let result = { voice: request.voice, error: "previewUnavailable" }
   try {
     if (!key) {
@@ -158,11 +184,12 @@ export async function prepareVoicePreview({ request, key, fetchImpl = globalThis
     const response = await fetchImpl(`${API}/${request.voice}`, {
       headers: { authorization: `Bearer ${key}`, accept: "application/json" },
       redirect: "error",
-      signal: AbortSignal.timeout(FETCH_TIMEOUT),
+      signal: AbortSignal.any([previewSignal, AbortSignal.timeout(FETCH_TIMEOUT)]),
     })
     if (!response.ok) {
       await response.body?.cancel()
       result.error = previewError(response.status)
+      result.status = response.status
       return
     }
     const voice = await response.json()
@@ -170,7 +197,7 @@ export async function prepareVoicePreview({ request, key, fetchImpl = globalThis
       result.error = "notReady"
       return
     }
-    const sample = await cacheSample(fetchImpl, target, { id: "audio", url: sampleURL(voice) }).catch(() => false)
+    const sample = await cacheSample(fetchImpl, target, { id: "audio", urls: sampleURLs(voice) }, previewSignal)
     if (sample) {
       result = { voice: request.voice, source: "sample" }
       return
@@ -184,26 +211,26 @@ export async function prepareVoicePreview({ request, key, fetchImpl = globalThis
         format: "mp3",
       }),
       redirect: "error",
-      signal: AbortSignal.timeout(25_000),
+      signal: previewSignal,
     })
     if (!generated.ok) {
       await generated.body?.cancel()
       result.error = previewError(generated.status)
+      result.status = generated.status
       return
     }
     if (await cacheAudio(generated, join(target, "audio.mp3"))) result = { voice: request.voice, source: "generated" }
-  } catch {
-    result.error = "previewUnavailable"
+  } catch (error) {
+    result.error = previewSignal.aborted || error.name === "TimeoutError" ? "timeout" : "previewUnavailable"
   } finally {
     await writeCache(join(target, "result.json"), JSON.stringify(result))
   }
 }
 
 let checkAgainAt = 0
-export function warmVoicePreviews({ request, key, fetchImpl = globalThis.fetch } = {}) {
+export function warmVoicePreviews({ fetchImpl = globalThis.fetch } = {}) {
   // Load public samples in the host. Magpie's provider panel can only read
   // files served from its own folder, and never receives a Fish Audio key.
-  if (request) void prepareVoicePreview({ request, key, fetchImpl }).catch(() => {})
   if (Date.now() < checkAgainAt) return
   checkAgainAt = Date.now() + 60_000
   void prepareVoicePreviews({ fetchImpl }).catch(() => {})

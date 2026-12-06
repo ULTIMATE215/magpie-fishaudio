@@ -1,5 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
+import { randomUUID } from "node:crypto"
+import { readFile, rm } from "node:fs/promises"
 import { createPlugin } from "./index.mjs"
 import * as entry from "./opencode.mjs"
 
@@ -73,6 +75,37 @@ test("model refresh distinguishes an invalid key from a missing scope or a vendo
       return true
     })
   }
+})
+
+test("the provider hook waits for preview completion so a retiring host keeps the download alive", async (t) => {
+  const request = { id: randomUUID().replaceAll("-", ""), voice: voiceID, createdAt: Date.now() }
+  const cache = new URL(`./ui/.voice-previews/custom-${request.id}/`, import.meta.url)
+  t.after(() => rm(cache, { force: true, recursive: true }))
+  const downloading = Promise.withResolvers()
+  const sample = Promise.withResolvers()
+  const { plugin } = fixture((url) => {
+    if (url === `${origin}/apikey/self`) return Response.json({ effective_scopes: ["tts:write"] })
+    if (url === `${origin}/model/${voiceID}`) return Response.json({
+      _id: voiceID, type: "tts", state: "trained", samples: [{ audio: "https://platform.r2.fish.audio/tasks/held.mp3" }],
+    })
+    if (url === "https://platform.r2.fish.audio/tasks/held.mp3") {
+      downloading.resolve()
+      return sample.promise
+    }
+    return Response.json({ items: [] })
+  }, { magpie: true, voicePreview: request })
+  let finished = false
+  const listing = plugin.provider.models({ models: {} }, { auth: key }).then(() => { finished = true })
+  await downloading.promise
+  try {
+    assert.equal(finished, false)
+  } finally {
+    sample.resolve(new Response("ID3-held", { headers: { "content-type": "audio/mpeg" } }))
+    await listing
+  }
+  assert.equal(finished, true)
+  const result = JSON.parse(await readFile(new URL("result.json", cache), "utf8"))
+  assert.deepEqual(result, { voice: voiceID, source: "sample" })
 })
 
 test("speech forwards audio as it arrives and translates model, text, voice and speed", async () => {

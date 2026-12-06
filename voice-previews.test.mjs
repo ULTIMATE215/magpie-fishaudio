@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { mkdtemp, readFile, readdir, rm } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
@@ -101,10 +101,10 @@ test("custom previews synthesize a short clip when a voice has no usable sample"
 })
 
 test("custom preview failures report an actionable result and can be retried with a new request", async (t) => {
-  for (const [status, error] of [[401, "signIn"], [403, "denied"], [404, "notFound"], [429, "rateLimit"], [502, "previewUnavailable"]]) {
+  for (const [status, error] of [[401, "signIn"], [402, "quota"], [403, "denied"], [404, "notFound"], [429, "rateLimit"], [502, "previewUnavailable"]]) {
     const fixture = await customPreview(t, () => Response.json({ message: "upstream detail" }, { status }))
     await prepareVoicePreview(fixture.options)
-    assert.deepEqual(await fixture.result(), { voice: fixture.options.request.voice, error })
+    assert.deepEqual(await fixture.result(), { voice: fixture.options.request.voice, error, status })
     assert.equal(fixture.calls.length, 1)
     const request = { ...fixture.options.request, id: randomUUID().replaceAll("-", "") }
     await prepareVoicePreview({ ...fixture.options, request })
@@ -113,6 +113,54 @@ test("custom preview failures report an actionable result and can be retried wit
   const signedOut = await customPreview(t, () => assert.fail("A signed-out preview must not call Fish Audio"))
   await prepareVoicePreview({ ...signedOut.options, key: "" })
   assert.equal((await signedOut.result()).error, "signIn")
+})
+
+test("signed Fish Audio samples and samples larger than 512 KiB play without synthesis", async (t) => {
+  const signed = "https://c97f3361a1c971323738e24f451a0225.r2.cloudflarestorage.com/fish-platform-data/tasks/sample.mp3?X-Amz-Signature=test"
+  const audio = Buffer.alloc(600 * 1024, 1)
+  const fixture = await customPreview(t, (url, init, request) => {
+    if (url.includes("/model/")) return Response.json({ _id: request.voice, type: "tts", state: "trained", samples: [{ audio: signed }] })
+    assert.equal(url, signed)
+    assert.equal(init.headers, undefined)
+    return new Response(audio, { headers: { "content-type": "Audio/Mpeg; charset=binary", "content-length": String(audio.length) } })
+  })
+  await prepareVoicePreview(fixture.options)
+  assert.equal((await fixture.result()).source, "sample")
+  assert.equal(fixture.calls.length, 2)
+  assert.equal((await readFile(join(fixture.options.directory, `custom-${fixture.options.request.id}`, "audio.mp3"))).length, audio.length)
+})
+
+test("a broken first sample falls through to the next available sample", async (t) => {
+  const urls = ["https://platform.r2.fish.audio/tasks/broken.mp3", "https://platform.r2.fish.audio/tasks/ready.mp3"]
+  const fixture = await customPreview(t, (url, init, request) => {
+    if (url.includes("/model/")) return Response.json({ _id: request.voice, type: "tts", state: "trained", samples: urls.map((audio) => ({ audio })) })
+    if (url === urls[0]) return new Response(null, { status: 404 })
+    assert.equal(url, urls[1])
+    return new Response("ID3-next", { headers: { "content-type": "audio/mpeg" } })
+  })
+  await prepareVoicePreview(fixture.options)
+  assert.equal((await fixture.result()).source, "sample")
+  assert.equal(fixture.calls.length, 3)
+})
+
+test("aborted previews produce a result instead of leaving the panel waiting", async (t) => {
+  const controller = new AbortController()
+  const fixture = await customPreview(t, (url, init) => {
+    controller.abort()
+    init.signal.throwIfAborted()
+  })
+  await prepareVoicePreview({ ...fixture.options, signal: controller.signal })
+  assert.equal((await fixture.result()).error, "timeout")
+  assert.equal(fixture.calls.length, 1)
+})
+
+test("a request abandoned by an exited host reports interruption without duplicating synthesis", async (t) => {
+  const fixture = await customPreview(t, () => assert.fail("An interrupted request needs a new preview click"))
+  const target = join(fixture.options.directory, `custom-${fixture.options.request.id}`)
+  await mkdir(target)
+  await writeFile(join(target, "owner.json"), JSON.stringify({ pid: 2147483647 }))
+  await prepareVoicePreview(fixture.options)
+  assert.equal((await fixture.result()).error, "interrupted")
 })
 
 test("stale or invalid preview requests never call Fish Audio or write files", async (t) => {

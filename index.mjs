@@ -1,4 +1,4 @@
-import { warmVoicePreviews } from "./voice-previews.mjs"
+import { prepareVoicePreview, warmVoicePreviews } from "./voice-previews.mjs"
 
 const ID = "fishaudio"
 const ORIGIN = "https://api.fish.audio"
@@ -193,7 +193,7 @@ export function createPlugin({ fetchImpl = globalThis.fetch, defaultVoice, voice
             }
             const currentKey = apiKey(await getAuth())
             if (!currentKey) return fail(401, "Sign in with a Fish Audio API key first.")
-            if (magpie) warmVoicePreviews({ request: voicePreview, key: currentKey, fetchImpl })
+            if (magpie) warmVoicePreviews({ fetchImpl })
             return speech(fetchImpl, currentKey, request, savedVoice)
           },
         }
@@ -204,28 +204,33 @@ export function createPlugin({ fetchImpl = globalThis.fetch, defaultVoice, voice
       async models(provider, { auth, signal } = {}) {
         const key = apiKey(auth)
         // Magpie calls this hook with the account's network settings.
-        if (magpie) warmVoicePreviews({ request: voicePreview, key, fetchImpl })
+        if (magpie) warmVoicePreviews({ fetchImpl })
+        const previewTask = magpie ? prepareVoicePreview({ request: voicePreview, key, fetchImpl, signal }).catch(() => {}) : Promise.resolve()
         // /model lists voices. The synthesis engines are documented in the
         // TTS model header, and /apikey/self can validate a key at no cost.
-        if (key) {
-          const timeout = AbortSignal.timeout(10_000)
-          const response = await fetchImpl(`${ORIGIN}/apikey/self`, {
-            headers: { authorization: `Bearer ${key}`, accept: "application/json" },
-            signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-            redirect: "error",
-          })
-          if (response.status === 401) {
-            await response.body?.cancel()
-            throw Object.assign(new Error("Fish Audio rejected this API key."), { signIn: "expired" })
+        try {
+          if (key) {
+            const timeout = AbortSignal.timeout(10_000)
+            const response = await fetchImpl(`${ORIGIN}/apikey/self`, {
+              headers: { authorization: `Bearer ${key}`, accept: "application/json" },
+              signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+              redirect: "error",
+            })
+            if (response.status === 401) {
+              await response.body?.cancel()
+              throw Object.assign(new Error("Fish Audio rejected this API key."), { signIn: "expired" })
+            }
+            if (!response.ok) {
+              await response.body?.cancel()
+              throw new Error(`Fish Audio API key check returned HTTP ${response.status}.`)
+            }
+            const details = await response.json()
+            if (Array.isArray(details?.effective_scopes) && !details.effective_scopes.includes("tts:write")) {
+              throw new Error("The Fish Audio API key needs the tts:write scope.")
+            }
           }
-          if (!response.ok) {
-            await response.body?.cancel()
-            throw new Error(`Fish Audio API key check returned HTTP ${response.status}.`)
-          }
-          const details = await response.json()
-          if (Array.isArray(details?.effective_scopes) && !details.effective_scopes.includes("tts:write")) {
-            throw new Error("The Fish Audio API key needs the tts:write scope.")
-          }
+        } finally {
+          await previewTask
         }
 
         return Object.fromEntries(Object.entries(provider.models).map(([id, row]) => [id, {

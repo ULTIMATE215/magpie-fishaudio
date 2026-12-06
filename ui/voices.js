@@ -29,6 +29,7 @@
       loadingPreview: "Loading voice preview…", generated: "Playing a short preview generated with S3 Pro Free.",
       previewFailed: "Could not request a preview. Try again.", timeout: "The preview timed out. Check your Fish Audio sign-in and network, then retry.",
       signIn: "Sign in with your Fish Audio API key to preview this voice.", denied: "Your Fish Audio key cannot access this voice.",
+      quota: "Your Fish Audio API balance or quota is insufficient.", interrupted: "The preview was interrupted by a plugin restart. Click Preview to retry.",
       notFound: "This voice model ID was not found.", notReady: "This voice is not ready for text-to-speech.",
       rateLimit: "Fish Audio's rate or quota limit was reached. Try again later.", previewUnavailable: "Fish Audio could not load this preview. Try again.",
     },
@@ -43,6 +44,7 @@
       loadingPreview: "正在加载音色试听…", generated: "正在播放 S3 Pro Free 合成的简短试听。",
       previewFailed: "试听请求失败，请重试。", timeout: "试听加载超时，请检查 Fish Audio 登录和网络后重试。",
       signIn: "请先使用 Fish Audio API Key 登录后试听。", denied: "当前 Fish Audio 密钥无法访问此音色。",
+      quota: "Fish Audio API 余额或额度不足。", interrupted: "插件重启中断了试听，请点击试听重试。",
       notFound: "未找到此音色 ID，请检查后重试。", notReady: "此音色尚未就绪，暂时无法试听。",
       rateLimit: "Fish Audio 请求频率或额度已达上限，请稍后重试。", previewUnavailable: "Fish Audio 暂时无法加载此试听，请重试。",
     },
@@ -164,7 +166,10 @@
         result = JSON.parse(new TextDecoder().decode(data))
       } catch {}
       if (result?.voice === id) {
-        if (result.error) throw new Error(t[result.error] || t.previewFailed)
+        if (result.error) {
+          const message = t[result.error] || t.previewFailed
+          throw new Error(result.status ? `${message} (HTTP ${result.status})` : message)
+        }
         const preview = { path: `${path}/audio.mp3`, source: result.source }
         previews.set(id, preview)
         return preview

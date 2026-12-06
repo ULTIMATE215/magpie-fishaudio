@@ -15,6 +15,12 @@ magpie plugin login fishaudio
 
 在 Magpie 的 **设置 → 模型 → 语音 → 文本转语音** 选择 Fish Audio 模型，即可用于 Magpie 自带的朗读功能。可以先选 **Fish Audio S3 Pro Free**。它适用 Fish Audio 的免费额度和频率限制。[Fish Audio 模型说明](https://docs.fish.audio/developer-guide/models-pricing/models-overview.md)
 
+## 选择和试听音色
+
+已有插件可在 **插件 → 已安装** 更新 Fish Audio。打开 **提供商 → Fish Audio → 音色**，选择公开音色并点击 **试听**。插件从 Fish Audio 加载中英文公开样本，播放这些样本无需发起语音合成。也可填写自己的音色 Model ID。[Fish Audio 音色库](https://fish.audio/)
+
+点击 **保存音色** 后，Magpie 朗读和使用默认音色的网关请求会采用所选音色。恢复厂商的音色时，选择 **Fish Audio 默认音色** 再保存。
+
 ## 网关调用
 
 ```sh
@@ -24,7 +30,7 @@ curl --fail-with-body http://127.0.0.1:3425/v1/audio/speech \
   --output speech.mp3
 ```
 
-启用了 Magpie 网关密钥时，在请求中添加 `Authorization: Bearer <Magpie 网关密钥>`。Fish Audio API Key 由插件使用。
+启用了 Magpie 网关密钥时，在请求中添加 `Authorization: Bearer <Magpie 网关密钥>`。Fish Audio API Key 由插件使用。第三方客户端可在语音合成设置中手动填写下表的完整模型 ID，并调用 `/v1/audio/speech`。
 
 | 网关模型 ID | Fish Audio 模型 |
 | --- | --- |
@@ -36,7 +42,7 @@ curl --fail-with-body http://127.0.0.1:3425/v1/audio/speech \
 | `fishaudio/tts-s2-pro` | S2 Pro |
 | `fishaudio/tts-s1` | S1（Fish Audio 将于 2026-12-31 停用） |
 
-- `voice` 接受 Fish Audio 音色的 Model ID，也可填写当前工作区中已就绪的音色名称。省略 `voice` 或传入 `alloy`、`nova` 等 OpenAI 音色名时，使用 Fish Audio 的默认音色。[Fish Audio 音色库](https://fish.audio/)
+- `voice` 接受 Fish Audio 音色的 Model ID，也可填写当前工作区中已就绪的音色名称。明确指定的音色优先于面板中的默认音色。省略 `voice` 或传入 `default`、`alloy`、`nova` 等默认音色名称时，使用面板中保存的音色。[Fish Audio 音色库](https://fish.audio/)
 - `response_format` 支持 `mp3`、`opus`、`wav` 和 `pcm`。WAV 和 PCM 使用 24 kHz、16 位、单声道。`stream_format` 可以省略或设为 `audio`。
 - `speed` 会限制在 Fish Audio 支持的 0.5–2.0 范围内，再传给 `prosody.speed`。表演提示可用所选 Fish Audio 模型支持的标签直接写在 `input` 中。[Fish Audio 文本转语音接口](https://docs.fish.audio/api-reference/endpoint/openapi-v1/text-to-speech)
 

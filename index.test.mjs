@@ -13,9 +13,10 @@ const speech = (client, body) => client.fetch(`${api}/audio/speech`, {
   body: JSON.stringify({ input: "你好，Magpie。", ...body }),
 })
 
-function fixture(respond = () => new Response("ID3-test", { headers: { "content-type": "audio/mpeg" } })) {
+function fixture(respond = () => new Response("ID3-test", { headers: { "content-type": "audio/mpeg" } }), options = {}) {
   const calls = []
   const plugin = createPlugin({
+    ...options,
     fetchImpl: (url, init) => {
       calls.push({ url, ...init })
       return respond(url, init)
@@ -118,6 +119,20 @@ test("OpenAI's default voices work with a TTS-only API key and no voice lookup",
   assert.equal(calls.length, 1)
   assert.equal(calls[0].headers.model, "s3-pro-free")
   assert.deepEqual(JSON.parse(calls[0].body), { text: "你好，Magpie。", format: "mp3" })
+})
+
+test("the saved voice applies to client defaults and an explicit voice takes precedence", async () => {
+  const { plugin, calls } = fixture(undefined, { defaultVoice: voiceID })
+  const client = await plugin.auth.loader(async () => key)
+  const override = "ca3007f96ae7499ab87d27ea3599956a"
+  for (const [voice, expected] of [[undefined, voiceID], ["nova", voiceID], [override, override]]) {
+    const response = await speech(client, { voice })
+    assert.equal(response.status, 200)
+    const call = calls.at(-1)
+    assert.equal(call.url, `${api}/tts`)
+    assert.equal(JSON.parse(call.body).reference_id, expected)
+  }
+  assert.equal(calls.length, 3)
 })
 
 test("a voice title resolves across workspace pages and a restricted key gets actionable feedback", async () => {

@@ -1,3 +1,5 @@
+import { warmVoicePreviews } from "./voice-previews.mjs"
+
 const ID = "fishaudio"
 const ORIGIN = "https://api.fish.audio"
 const BASE = `${ORIGIN}/v1`
@@ -94,7 +96,7 @@ async function findVoice(fetchImpl, key, voice, signal) {
   return { error: fail(400, `No ready Fish Audio voice named "${voice}" in this workspace. Pass a voice model ID or omit "voice".`) }
 }
 
-async function speech(fetchImpl, key, request) {
+async function speech(fetchImpl, key, request, defaultVoice) {
   let body
   try {
     body = await request.json()
@@ -130,8 +132,9 @@ async function speech(fetchImpl, key, request) {
   }
 
   try {
-    const voice = body.voice?.trim()
-    if (voice && !DEFAULT_VOICES.has(voice.toLowerCase())) {
+    const requestedVoice = body.voice?.trim()
+    const voice = !requestedVoice || DEFAULT_VOICES.has(requestedVoice.toLowerCase()) ? defaultVoice : requestedVoice
+    if (voice) {
       if (VOICE_ID.test(voice)) {
         payload.reference_id = voice
       } else {
@@ -155,7 +158,9 @@ async function speech(fetchImpl, key, request) {
   }
 }
 
-export function createPlugin({ fetchImpl = globalThis.fetch } = {}) {
+export function createPlugin({ fetchImpl = globalThis.fetch, defaultVoice } = {}) {
+  const savedVoice = typeof defaultVoice === "string" && VOICE_ID.test(defaultVoice) ? defaultVoice : ""
+
   function apiKey(auth) {
     return auth?.type === "api" && typeof auth.key === "string" ? auth.key.trim() : ""
   }
@@ -188,7 +193,7 @@ export function createPlugin({ fetchImpl = globalThis.fetch } = {}) {
             }
             const currentKey = apiKey(await getAuth())
             if (!currentKey) return fail(401, "Sign in with a Fish Audio API key first.")
-            return speech(fetchImpl, currentKey, request)
+            return speech(fetchImpl, currentKey, request, savedVoice)
           },
         }
       },
@@ -229,4 +234,7 @@ export function createPlugin({ fetchImpl = globalThis.fetch } = {}) {
   }
 }
 
-export const FishAudioPlugin = async () => createPlugin()
+export const FishAudioPlugin = async (input, options) => {
+  if (input?.magpie) warmVoicePreviews()
+  return createPlugin({ defaultVoice: options?.defaultVoice })
+}

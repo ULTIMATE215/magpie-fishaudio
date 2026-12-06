@@ -1,6 +1,6 @@
 {
   "name": "@ultimate215/opencode-fishaudio-auth",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Fish Audio text-to-speech through Magpie's OpenAI-compatible speech endpoint",
   "type": "module",
   "main": "./opencode.mjs",
@@ -9,9 +9,13 @@
   },
   "files": [
     "index.mjs",
+    "voice-previews.mjs",
     "opencode.mjs",
     "opencode2.mjs",
     "assets/icon.png",
+    "ui/voices.html",
+    "ui/voices.js",
+    "ui/voices.css",
     "README.md",
     "LICENSE"
   ],
@@ -25,6 +29,14 @@
     "test": "node --test"
   },
   "magpie": {
-    "icon": "https://fish.audio/favicon-96x96.png"
+    "icon": "https://fish.audio/favicon-96x96.png",
+    "panels": [
+      {
+        "slot": "provider",
+        "title": "Voice",
+        "titles": { "zh": "音色", "zh-TW": "音色" },
+        "file": "ui/voices.html"
+      }
+    ]
   }
 }

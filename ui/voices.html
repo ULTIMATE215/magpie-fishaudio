@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Fish Audio Voice</title>
+  <link rel="stylesheet" href="voices.css">
+  <script src="_magpie/bridge.js"></script>
+  <script defer src="voices.js"></script>
+</head>
+<body>
+  <section id="voice-settings" hidden>
+    <div class="voice-row">
+      <label class="field">
+        <span id="voice-label">Default voice</span>
+        <select id="voice"></select>
+      </label>
+      <button id="preview" type="button" disabled>Preview</button>
+    </div>
+    <label id="custom-field" class="field" hidden>
+      <span id="custom-label">Fish Audio voice model ID</span>
+      <input id="custom" type="text" placeholder="32-character model ID" maxlength="32" spellcheck="false" autocapitalize="off" autocomplete="off">
+    </label>
+    <audio id="audio" controls preload="none" hidden></audio>
+    <div class="save-row">
+      <button id="save" type="button" disabled>Save voice</button>
+      <p id="status" role="status"></p>
+    </div>
+    <p id="hint" class="muted"></p>
+  </section>
+</body>
+</html>

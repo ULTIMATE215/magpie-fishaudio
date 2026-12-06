@@ -113,9 +113,11 @@ export async function prepareVoicePreviews({ fetchImpl = globalThis.fetch, direc
   if (complete) await pruneSamples(directory, voices)
 }
 
-let warming
+let checkAgainAt = 0
 export function warmVoicePreviews() {
   // Load public samples in the host. Magpie's provider panel can only read
   // files served from its own folder, and never receives a Fish Audio key.
-  warming ??= prepareVoicePreviews().catch(() => {}).finally(() => { warming = undefined })
+  if (Date.now() < checkAgainAt) return
+  checkAgainAt = Date.now() + 60_000
+  void prepareVoicePreviews().catch(() => {})
 }

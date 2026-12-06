@@ -158,7 +158,7 @@ async function speech(fetchImpl, key, request, defaultVoice) {
   }
 }
 
-export function createPlugin({ fetchImpl = globalThis.fetch, defaultVoice } = {}) {
+export function createPlugin({ fetchImpl = globalThis.fetch, defaultVoice, magpie = false } = {}) {
   const savedVoice = typeof defaultVoice === "string" && VOICE_ID.test(defaultVoice) ? defaultVoice : ""
 
   function apiKey(auth) {
@@ -193,6 +193,7 @@ export function createPlugin({ fetchImpl = globalThis.fetch, defaultVoice } = {}
             }
             const currentKey = apiKey(await getAuth())
             if (!currentKey) return fail(401, "Sign in with a Fish Audio API key first.")
+            if (magpie) warmVoicePreviews()
             return speech(fetchImpl, currentKey, request, savedVoice)
           },
         }
@@ -205,6 +206,8 @@ export function createPlugin({ fetchImpl = globalThis.fetch, defaultVoice } = {}
         // /model lists voices. The synthesis engines are documented in the
         // TTS model header, and /apikey/self can validate a key at no cost.
         if (key) {
+          // Magpie calls this hook with the account's network settings.
+          if (magpie) warmVoicePreviews()
           const timeout = AbortSignal.timeout(10_000)
           const response = await fetchImpl(`${ORIGIN}/apikey/self`, {
             headers: { authorization: `Bearer ${key}`, accept: "application/json" },
@@ -234,7 +237,7 @@ export function createPlugin({ fetchImpl = globalThis.fetch, defaultVoice } = {}
   }
 }
 
-export const FishAudioPlugin = async (input, options) => {
-  if (input?.magpie) warmVoicePreviews()
-  return createPlugin({ defaultVoice: options?.defaultVoice })
-}
+export const FishAudioPlugin = async (input, options) => createPlugin({
+  defaultVoice: options?.defaultVoice,
+  magpie: Boolean(input?.magpie),
+})

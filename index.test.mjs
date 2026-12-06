@@ -27,20 +27,22 @@ function fixture(respond = () => new Response("ID3-test", { headers: { "content-
   return { plugin, calls }
 }
 
-test("the Magpie entry point declares only audio output and keeps custom config", async () => {
+test("the Magpie entry point lists speech and chat-compatible models and keeps custom config", async () => {
   assert.deepEqual(Object.keys(entry), ["FishAudioPlugin"])
   const plugin = await entry.FishAudioPlugin()
   const config = {}
   await plugin.config(config)
   const fish = config.provider.fishaudio
   assert.equal(fish.api, api)
+  assert.equal(fish.passthrough, true)
   assert.equal(plugin.auth.provider, "fishaudio")
   assert.equal(plugin.auth.methods[0].type, "api")
   assert.equal(Object.keys(fish.models)[0], "tts-s3-pro-free")
   for (const [id, model] of Object.entries(fish.models)) {
-    assert.match(id, /^tts-/)
-    assert.deepEqual(model.modalities, { input: ["text"], output: ["audio"] })
+    assert.deepEqual(model.modalities, { input: ["text"], output: id.startsWith("tts-") ? ["audio"] : ["text", "audio"] })
   }
+  assert.equal(Object.keys(fish.models).length, 14)
+  assert.ok(fish.models["s3-pro-free"])
   const custom = { provider: { fishaudio: { name: "Custom Fish Audio" } } }
   await plugin.config(custom)
   assert.deepEqual(custom.provider.fishaudio, { name: "Custom Fish Audio" })
@@ -57,6 +59,7 @@ test("model refresh checks the current key without making a speech request", asy
   const models = await plugin.provider.models(provider, { auth: key })
   assert.deepEqual(Object.keys(models), Object.keys(provider.models))
   assert.equal(models["tts-s3-pro"].free, undefined)
+  assert.equal(models["s3-pro-free"].free, true)
   assert.equal(calls[0].url, `${origin}/apikey/self`)
   assert.equal(calls[0].headers.authorization, "Bearer test-fish-key")
   assert.equal(calls[0].redirect, "error")

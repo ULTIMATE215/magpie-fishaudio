@@ -1,4 +1,5 @@
 import { prepareVoicePreview, warmVoicePreviews } from "./voice-previews.mjs"
+import { chatSpeech } from "./chat.mjs"
 
 const ID = "fishaudio"
 const ORIGIN = "https://api.fish.audio"
@@ -31,13 +32,22 @@ const VOICE_ID = /^[0-9a-f]{32}$/i
 const KEY_ERRORS = new Set(["invalid_api_key", "expired_api_key", "revoked_api_key"])
 
 function modelConfig() {
-  return Object.fromEntries(Array.from(MODELS, ([id, name]) => [`tts-${id}`, {
-    name,
-    modalities: { input: ["text"], output: ["audio"] },
-    temperature: false,
-    tool_call: false,
-    limit: { context: 0, output: 0 },
-  }]))
+  return Object.fromEntries(Array.from(MODELS, ([id, name]) => [
+    [`tts-${id}`, {
+      name,
+      modalities: { input: ["text"], output: ["audio"] },
+      temperature: false,
+      tool_call: false,
+      limit: { context: 0, output: 0 },
+    }],
+    [id, {
+      name: `${name} (TTS · Chat API)`,
+      modalities: { input: ["text"], output: ["text", "audio"] },
+      temperature: false,
+      tool_call: false,
+      limit: { context: 0, output: 0 },
+    }],
+  ]).flat())
 }
 
 function fail(status, message) {
@@ -173,6 +183,7 @@ export function createPlugin({ fetchImpl = globalThis.fetch, defaultVoice, voice
         website: "https://fish.audio/",
         npm: "@ai-sdk/openai-compatible",
         api: BASE,
+        passthrough: true,
         models: modelConfig(),
       }
     },
@@ -188,12 +199,17 @@ export function createPlugin({ fetchImpl = globalThis.fetch, defaultVoice, voice
           async fetch(input, init) {
             const request = new Request(input, init)
             const url = new URL(request.url)
-            if (url.origin !== ORIGIN || url.pathname !== "/v1/audio/speech" || request.method !== "POST") {
-              return fail(400, "The Fish Audio plugin handles POST /v1/audio/speech.")
+            if (url.origin !== ORIGIN || !["/v1/audio/speech", "/v1/chat/completions"].includes(url.pathname) || request.method !== "POST") {
+              return fail(400, "The Fish Audio plugin handles POST /v1/audio/speech and /v1/chat/completions.")
             }
             const currentKey = apiKey(await getAuth())
             if (!currentKey) return fail(401, "Sign in with a Fish Audio API key first.")
             if (magpie) warmVoicePreviews({ fetchImpl })
+            if (url.pathname === "/v1/chat/completions") {
+              return chatSpeech(request, (body, signal) => speech(fetchImpl, currentKey, new Request(`${BASE}/audio/speech`, {
+                method: "POST", body: JSON.stringify(body), signal,
+              }), savedVoice))
+            }
             return speech(fetchImpl, currentKey, request, savedVoice)
           },
         }
@@ -231,7 +247,7 @@ export function createPlugin({ fetchImpl = globalThis.fetch, defaultVoice, voice
 
         return Object.fromEntries(Object.entries(provider.models).map(([id, row]) => [id, {
           ...row,
-          ...(id === "tts-s3-pro-free" || id === "tts-s2.1-pro-free" ? { free: true } : {}),
+          ...(id.replace(/^tts-/, "") === "s3-pro-free" || id.replace(/^tts-/, "") === "s2.1-pro-free" ? { free: true } : {}),
         }]))
       },
     },

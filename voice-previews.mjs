@@ -152,9 +152,10 @@ function previewError(status) {
 
 export async function prepareVoicePreview({ request, key, fetchImpl = globalThis.fetch, directory = CACHE, signal } = {}) {
   if (!VOICE_ID.test(request?.voice) || !REQUEST_ID.test(request?.id) || !Number.isFinite(request?.createdAt) ||
-      Math.abs(Date.now() - request.createdAt) > REQUEST_AGE) return
+      Math.abs(Date.now() - request.createdAt) > REQUEST_AGE || signal?.aborted) return
   await mkdir(directory, { recursive: true })
   const target = join(directory, `custom-${request.id}`)
+  if (signal?.aborted) return
   try {
     await mkdir(target)
   } catch (error) {
@@ -172,6 +173,10 @@ export async function prepareVoicePreview({ request, key, fetchImpl = globalThis
     return
   }
 
+  if (signal?.aborted) {
+    await rm(target, { recursive: true, force: true })
+    return
+  }
   await writeCache(join(target, "owner.json"), JSON.stringify({ pid: process.pid }))
   const timeout = AbortSignal.timeout(17_000)
   const previewSignal = signal ? AbortSignal.any([signal, timeout]) : timeout

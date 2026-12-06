@@ -154,6 +154,19 @@ test("aborted previews produce a result instead of leaving the panel waiting", a
   assert.equal(fixture.calls.length, 1)
 })
 
+test("an already cancelled host never claims a preview requested by another host", async (t) => {
+  const controller = new AbortController()
+  controller.abort()
+  const fixture = await customPreview(t, () => assert.fail("A cancelled host must leave the request for a live host"))
+  await prepareVoicePreview({ ...fixture.options, signal: controller.signal })
+  assert.deepEqual(await readdir(fixture.options.directory), [])
+  const fetchImpl = async (url) => url.includes("/model/")
+    ? Response.json({ _id: fixture.options.request.voice, type: "tts", state: "trained", samples: [] })
+    : new Response("ID3-live", { headers: { "content-type": "audio/mpeg" } })
+  await prepareVoicePreview({ ...fixture.options, fetchImpl })
+  assert.equal((await fixture.result()).source, "generated")
+})
+
 test("a request abandoned by an exited host reports interruption without duplicating synthesis", async (t) => {
   const fixture = await customPreview(t, () => assert.fail("An interrupted request needs a new preview click"))
   const target = join(fixture.options.directory, `custom-${fixture.options.request.id}`)
